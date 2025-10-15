@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "inlineSourceMap": true,
+    "inlineSources": true,
+    "module": "ESNext",
+    "moduleResolution": "Node",
+    "target": "ES6",
+    "strict": true,
+    "esModuleInterop": true,
+    "lib": ["DOM", "ES2021"],
+    "types": ["node", "obsidian"]
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["node_modules"]
+}

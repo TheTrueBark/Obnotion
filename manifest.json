@@ -1,0 +1,10 @@
+{
+  "id": "obnotion",
+  "name": "Obnotion",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "Notion-style block interactions for Obsidian",
+  "author": "",
+  "authorUrl": "",
+  "isDesktopOnly": false
+}
