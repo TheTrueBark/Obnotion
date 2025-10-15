@@ -45,10 +45,25 @@
   justify-content: center;
   cursor: grab;
   color: var(--text-muted);
+  opacity: 0;
+  user-select: none;
+  touch-action: none;
+  transition: opacity 0.12s ease;
 }
 
 .obnotion-block-handle:active {
   cursor: grabbing;
+}
+
+.obnotion-block-wrapper:hover .obnotion-block-handle,
+.obnotion-block-wrapper:focus-within .obnotion-block-handle,
+.obnotion-block-wrapper.is-obnotion-dragging .obnotion-block-handle {
+  opacity: 1;
+}
+
+.obnotion-block-handle:focus-visible {
+  outline: 2px solid var(--interactive-accent, #4a8cff);
+  outline-offset: 2px;
 }
 
 .obnotion-block-handle span::before,
@@ -61,6 +76,10 @@
 
 .obnotion-block-content > * {
   margin-top: 0 !important;
+}
+
+.obnotion-block-content {
+  width: 100%;
 }
 
 .obnotion-block-content .dataview {

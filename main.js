@@ -26,153 +26,310 @@ module.exports = __toCommonJS(main_exports);
 var import_obsidian = require("obsidian");
 var WRAPPER_CLASS = "obnotion-block-wrapper";
 var HANDLE_CLASS = "obnotion-block-handle";
+var CONTENT_CLASS = "obnotion-block-content";
 var DRAGGING_CLASS = "is-obnotion-dragging";
 var DROP_BEFORE_CLASS = "obnotion-drop-before";
 var DROP_AFTER_CLASS = "obnotion-drop-after";
+var DraggableBlock = class extends import_obsidian.MarkdownRenderChild {
+  constructor(containerEl, sectionInfo, ctx, plugin) {
+    super(containerEl);
+    this.sectionInfo = sectionInfo;
+    this.ctx = ctx;
+    this.plugin = plugin;
+    this.cleanup = [];
+  }
+  get lineCount() {
+    return Math.max(1, this.sectionInfo.lineEnd - this.sectionInfo.lineStart + 1);
+  }
+  onload() {
+    const { wrapper, handle, content } = this.plugin.createWrapper(this.containerEl);
+    this.wrapperEl = wrapper;
+    this.handleEl = handle;
+    this.contentEl = content;
+    this.applyMetadata();
+    this.plugin.registerBlock(this);
+    this.bindEvents();
+  }
+  onunload() {
+    var _a;
+    this.cleanupListeners();
+    this.plugin.unregisterBlock(this);
+    (_a = this.wrapperEl) == null ? void 0 : _a.classList.remove(DRAGGING_CLASS, DROP_BEFORE_CLASS, DROP_AFTER_CLASS);
+    if (this.wrapperEl && this.contentEl && this.wrapperEl.parentElement) {
+      if (this.contentEl.contains(this.containerEl)) {
+        this.wrapperEl.parentElement.insertBefore(this.containerEl, this.wrapperEl);
+      }
+      this.wrapperEl.remove();
+    }
+  }
+  updateLines(start, end, editor) {
+    this.sectionInfo = {
+      ...this.sectionInfo,
+      lineStart: start,
+      lineEnd: end,
+      text: this.plugin.extractEditorText(editor, start, end)
+    };
+    this.applyMetadata();
+  }
+  shiftLines(delta, editor) {
+    this.updateLines(this.sectionInfo.lineStart + delta, this.sectionInfo.lineEnd + delta, editor);
+  }
+  bindEvents() {
+    const onDragStart = (event) => {
+      if (!this.plugin.startDrag(this, event)) {
+        event.preventDefault();
+        return;
+      }
+    };
+    const onDragEnd = () => {
+      this.plugin.finishDrag(this);
+    };
+    const onDragOver = (event) => {
+      this.plugin.handleDragOver(this, event);
+    };
+    const onDragLeave = () => {
+      this.plugin.handleDragLeave(this);
+    };
+    const onDrop = (event) => {
+      this.plugin.handleDrop(this, event);
+    };
+    this.handleEl.setAttribute("draggable", "true");
+    this.handleEl.setAttribute("aria-label", "Drag block");
+    this.handleEl.setAttribute("role", "button");
+    this.handleEl.setAttribute("tabindex", "0");
+    this.handleEl.addEventListener("dragstart", onDragStart);
+    this.handleEl.addEventListener("dragend", onDragEnd);
+    this.wrapperEl.addEventListener("dragover", onDragOver);
+    this.wrapperEl.addEventListener("dragleave", onDragLeave);
+    this.wrapperEl.addEventListener("drop", onDrop);
+    this.cleanup.push(() => this.handleEl.removeEventListener("dragstart", onDragStart));
+    this.cleanup.push(() => this.handleEl.removeEventListener("dragend", onDragEnd));
+    this.cleanup.push(() => this.wrapperEl.removeEventListener("dragover", onDragOver));
+    this.cleanup.push(() => this.wrapperEl.removeEventListener("dragleave", onDragLeave));
+    this.cleanup.push(() => this.wrapperEl.removeEventListener("drop", onDrop));
+  }
+  applyMetadata() {
+    if (!this.wrapperEl)
+      return;
+    this.wrapperEl.dataset.sourcePath = this.ctx.sourcePath;
+    this.wrapperEl.dataset.lineStart = String(this.sectionInfo.lineStart);
+    this.wrapperEl.dataset.lineEnd = String(this.sectionInfo.lineEnd);
+  }
+  cleanupListeners() {
+    this.cleanup.forEach((dispose) => dispose());
+    this.cleanup.length = 0;
+  }
+};
 var ObnotionPlugin = class extends import_obsidian.Plugin {
   constructor() {
     super(...arguments);
-    this.draggingBlock = null;
+    this.activeBlock = null;
+    this.dragGhost = null;
+    this.dragLocked = false;
+    this.blocks = /* @__PURE__ */ new Set();
   }
   async onload() {
-    this.registerMarkdownPostProcessor((el, ctx) => {
-      this.decorateBlocks(el, ctx);
+    this.registerMarkdownPostProcessor((element, ctx) => {
+      this.decorate(element, ctx);
     });
   }
-  decorateBlocks(root, ctx) {
-    const blocks = Array.from(root.children);
-    const activeView = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
-    if (!activeView)
-      return;
-    for (const block of blocks) {
-      if (!(block instanceof HTMLElement))
-        continue;
-      if (block.classList.contains(WRAPPER_CLASS))
-        continue;
-      if (block.matches(".frontmatter, .mod-header"))
-        continue;
-      if (block.closest(`.${WRAPPER_CLASS}`))
-        continue;
-      const info = ctx.getSectionInfo(block);
-      if (!info)
-        continue;
-      const wrapper = this.createWrapper(block, info, ctx);
-      this.registerDragEvents(wrapper.wrapper, wrapper.handle);
-    }
+  onunload() {
+    var _a;
+    (_a = this.dragGhost) == null ? void 0 : _a.remove();
+    this.dragGhost = null;
+    this.blocks.clear();
+    this.activeBlock = null;
   }
-  createWrapper(block, info, ctx) {
-    var _a, _b, _c, _d, _e;
+  createWrapper(block) {
+    var _a;
     const wrapper = document.createElement("div");
     wrapper.classList.add(WRAPPER_CLASS);
-    wrapper.dataset.sourcePath = ctx.sourcePath;
-    wrapper.dataset.lineStart = (_b = (_a = info == null ? void 0 : info.lineStart) == null ? void 0 : _a.toString()) != null ? _b : "0";
-    wrapper.dataset.lineEnd = (_d = (_c = info == null ? void 0 : info.lineEnd) == null ? void 0 : _c.toString()) != null ? _d : wrapper.dataset.lineStart;
     const handle = document.createElement("div");
     handle.classList.add(HANDLE_CLASS);
-    handle.setAttribute("draggable", "true");
-    handle.setAttribute("aria-label", "Drag block");
     handle.innerHTML = "<span></span>";
     const content = document.createElement("div");
-    content.classList.add("obnotion-block-content");
-    (_e = block.parentElement) == null ? void 0 : _e.insertBefore(wrapper, block);
+    content.classList.add(CONTENT_CLASS);
+    (_a = block.parentElement) == null ? void 0 : _a.insertBefore(wrapper, block);
     wrapper.appendChild(handle);
     wrapper.appendChild(content);
     content.appendChild(block);
-    return { wrapper, handle };
+    return { wrapper, handle, content };
   }
-  registerDragEvents(wrapper, handle) {
-    const onDragStart = (event) => {
-      var _a, _b;
-      (_a = event.dataTransfer) == null ? void 0 : _a.setData("text/plain", "obnotion");
-      (_b = event.dataTransfer) == null ? void 0 : _b.setDragImage(wrapper, 24, 12);
-      wrapper.classList.add(DRAGGING_CLASS);
-      this.draggingBlock = wrapper;
-    };
-    const onDragEnd = () => {
-      wrapper.classList.remove(DRAGGING_CLASS);
-      this.draggingBlock = null;
-      this.clearDropIndicators();
-    };
-    const onDragOver = (event) => {
-      if (!this.draggingBlock || wrapper === this.draggingBlock)
-        return;
-      event.preventDefault();
-      const position = this.getDropPosition(event, wrapper);
-      this.showDropIndicator(wrapper, position);
-    };
-    const onDragLeave = () => {
-      wrapper.classList.remove(DROP_BEFORE_CLASS, DROP_AFTER_CLASS);
-    };
-    const onDrop = (event) => {
-      if (!this.draggingBlock || wrapper === this.draggingBlock)
-        return;
-      event.preventDefault();
-      const position = this.getDropPosition(event, wrapper);
-      this.performReorder(this.draggingBlock, wrapper, position);
-      this.clearDropIndicators();
-    };
-    handle.addEventListener("dragstart", onDragStart);
-    handle.addEventListener("dragend", onDragEnd);
-    wrapper.addEventListener("dragover", onDragOver);
-    wrapper.addEventListener("dragleave", onDragLeave);
-    wrapper.addEventListener("drop", onDrop);
+  registerBlock(block) {
+    this.blocks.add(block);
   }
-  getDropPosition(event, target) {
-    var _a;
-    const rect = target.getBoundingClientRect();
-    const offset = ((_a = event.clientY) != null ? _a : rect.top) - rect.top;
-    return offset < rect.height / 2 ? "before" : "after";
-  }
-  showDropIndicator(wrapper, position) {
-    wrapper.classList.toggle(DROP_BEFORE_CLASS, position === "before");
-    wrapper.classList.toggle(DROP_AFTER_CLASS, position === "after");
-  }
-  clearDropIndicators() {
-    const active = document.querySelectorAll(`.${DROP_BEFORE_CLASS}, .${DROP_AFTER_CLASS}`);
-    active.forEach((el) => el.classList.remove(DROP_BEFORE_CLASS, DROP_AFTER_CLASS));
-  }
-  performReorder(source, target, position) {
-    const parent = target.parentElement;
-    if (!parent)
-      return;
-    if (position === "before") {
-      parent.insertBefore(source, target);
-    } else {
-      parent.insertBefore(source, target.nextSibling);
+  unregisterBlock(block) {
+    if (this.activeBlock === block) {
+      this.finishDrag(block);
     }
-    this.updateMarkdown(source, target, position).catch((error) => {
-      console.error("Failed to reorder block", error);
-    });
+    this.blocks.delete(block);
   }
-  async updateMarkdown(source, target, position) {
+  startDrag(block, event) {
+    var _a;
+    if (this.dragLocked || this.activeBlock === block) {
+      return false;
+    }
+    this.activeBlock = block;
+    block.wrapperEl.classList.add(DRAGGING_CLASS);
+    const dataTransfer = event.dataTransfer;
+    if (dataTransfer) {
+      dataTransfer.effectAllowed = "move";
+      dataTransfer.setData("text/plain", "obnotion-block");
+      (_a = this.dragGhost) == null ? void 0 : _a.remove();
+      this.dragGhost = this.createDragGhost(block.wrapperEl);
+      if (this.dragGhost) {
+        document.body.appendChild(this.dragGhost);
+        const rect = block.wrapperEl.getBoundingClientRect();
+        dataTransfer.setDragImage(this.dragGhost, rect.width / 2, rect.height / 2);
+      }
+    }
+    return true;
+  }
+  finishDrag(block) {
+    var _a;
+    if (this.activeBlock === block) {
+      this.activeBlock.wrapperEl.classList.remove(DRAGGING_CLASS);
+    }
+    this.activeBlock = null;
+    this.clearDropIndicators();
+    (_a = this.dragGhost) == null ? void 0 : _a.remove();
+    this.dragGhost = null;
+  }
+  handleDragOver(target, event) {
+    if (!this.activeBlock || this.activeBlock === target)
+      return;
+    event.preventDefault();
+    this.clearDropIndicators();
+    const position = this.getDropPosition(event, target.wrapperEl);
+    this.applyDropIndicator(target.wrapperEl, position);
+  }
+  handleDragLeave(target) {
+    target.wrapperEl.classList.remove(DROP_BEFORE_CLASS, DROP_AFTER_CLASS);
+  }
+  handleDrop(target, event) {
+    if (!this.activeBlock || this.activeBlock === target)
+      return;
+    event.preventDefault();
+    const position = this.getDropPosition(event, target.wrapperEl);
+    this.reorderBlocks(this.activeBlock, target, position);
+    this.finishDrag(this.activeBlock);
+  }
+  decorate(root, ctx) {
+    const children = Array.from(root.children);
+    if (!children.length)
+      return;
+    for (const child of children) {
+      if (!this.shouldEnhance(child))
+        continue;
+      const info = ctx.getSectionInfo(child);
+      if (!info)
+        continue;
+      const block = new DraggableBlock(child, info, ctx, this);
+      ctx.addChild(block);
+    }
+  }
+  shouldEnhance(element) {
+    if (!(element instanceof HTMLElement))
+      return false;
+    if (element.classList.contains(WRAPPER_CLASS))
+      return false;
+    if (element.closest(`.${WRAPPER_CLASS}`))
+      return false;
+    if (element.matches("style, script, link"))
+      return false;
+    if (element.classList.contains("frontmatter"))
+      return false;
+    if (element.classList.contains("mod-header"))
+      return false;
+    return true;
+  }
+  reorderBlocks(source, target, position) {
     const view = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
     if (!view)
       return;
     const editor = view.editor;
-    const lineStart = Number(source.dataset.lineStart);
-    const lineEnd = Number(source.dataset.lineEnd);
-    const targetStart = Number(target.dataset.lineStart);
-    const targetEnd = Number(target.dataset.lineEnd);
-    if (Number.isNaN(lineStart) || Number.isNaN(lineEnd) || Number.isNaN(targetStart) || Number.isNaN(targetEnd)) {
+    const parent = target.wrapperEl.parentElement;
+    if (!parent)
       return;
-    }
-    const blockRangeEnd = this.getLineEnd(editor, lineEnd);
-    const blockText = editor.getRange({ line: lineStart, ch: 0 }, blockRangeEnd);
-    const normalizedBlockText = blockText.endsWith("\n") ? blockText : blockText + "\n";
-    editor.replaceRange("", { line: lineStart, ch: 0 }, blockRangeEnd);
-    const blockLineCount = lineEnd - lineStart + 1;
+    const sourceStart = source.sectionInfo.lineStart;
+    const sourceEnd = source.sectionInfo.lineEnd;
+    const targetStart = target.sectionInfo.lineStart;
+    const targetEnd = target.sectionInfo.lineEnd;
+    const blockRangeEnd = this.getLineEnd(editor, sourceEnd);
+    const blockText = editor.getRange({ line: sourceStart, ch: 0 }, blockRangeEnd);
+    const normalizedText = blockText.endsWith("\n") ? blockText : `${blockText}
+`;
+    editor.replaceRange("", { line: sourceStart, ch: 0 }, blockRangeEnd);
+    const blockLineCount = source.lineCount;
     let insertLine = position === "before" ? targetStart : targetEnd + 1;
-    if (lineStart < insertLine) {
+    if (sourceStart < insertLine) {
       insertLine -= blockLineCount;
     }
     if (insertLine < 0)
       insertLine = 0;
-    const insertPos = { line: insertLine, ch: 0 };
-    editor.replaceRange(normalizedBlockText, insertPos);
-    setTimeout(() => {
+    editor.replaceRange(normalizedText, { line: insertLine, ch: 0 });
+    if (position === "before") {
+      parent.insertBefore(source.wrapperEl, target.wrapperEl);
+    } else {
+      parent.insertBefore(source.wrapperEl, target.wrapperEl.nextSibling);
+    }
+    const movedDown = insertLine > sourceStart;
+    for (const block of this.blocks) {
+      if (block === source)
+        continue;
+      const start = block.sectionInfo.lineStart;
+      if (movedDown) {
+        if (start > sourceEnd && start <= insertLine) {
+          block.shiftLines(-blockLineCount, editor);
+        }
+      } else {
+        if (start >= insertLine && start < sourceStart) {
+          block.shiftLines(blockLineCount, editor);
+        }
+      }
+    }
+    const newEnd = insertLine + blockLineCount - 1;
+    source.updateLines(insertLine, newEnd, editor);
+    this.lockDragUntilSync(view);
+  }
+  lockDragUntilSync(view) {
+    this.dragLocked = true;
+    window.setTimeout(() => {
       var _a;
       (_a = view.previewMode) == null ? void 0 : _a.rerender(true);
-    }, 50);
+      this.dragLocked = false;
+    }, 120);
+  }
+  getDropPosition(event, target) {
+    var _a;
+    const rect = target.getBoundingClientRect();
+    const offsetY = ((_a = event.clientY) != null ? _a : rect.top) - rect.top;
+    return offsetY < rect.height / 2 ? "before" : "after";
+  }
+  applyDropIndicator(wrapper, position) {
+    wrapper.classList.toggle(DROP_BEFORE_CLASS, position === "before");
+    wrapper.classList.toggle(DROP_AFTER_CLASS, position === "after");
+  }
+  clearDropIndicators() {
+    for (const block of this.blocks) {
+      block.wrapperEl.classList.remove(DROP_BEFORE_CLASS, DROP_AFTER_CLASS);
+    }
+  }
+  createDragGhost(source) {
+    const ghost = source.cloneNode(true);
+    ghost.style.position = "absolute";
+    ghost.style.top = "-1000px";
+    ghost.style.left = "-1000px";
+    ghost.style.width = `${source.clientWidth}px`;
+    ghost.style.pointerEvents = "none";
+    ghost.style.opacity = "0.75";
+    return ghost;
+  }
+  extractEditorText(editor, start, end) {
+    if (start > end)
+      return "";
+    const rangeEnd = this.getLineEnd(editor, end);
+    return editor.getRange({ line: start, ch: 0 }, rangeEnd);
   }
   getLineEnd(editor, line) {
     var _a;
